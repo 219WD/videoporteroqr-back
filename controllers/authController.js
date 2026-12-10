@@ -1,11 +1,12 @@
 const bcrypt = require('bcryptjs');
+const { timingSafeEqual } = require('crypto');
 const jwt = require('jsonwebtoken');
 const { v4: uuidv4 } = require('uuid');
 const QRCode = require('qrcode');
 const User = require('../models/User');
 const QrPlateReport = require('../models/QrPlateReport');
 const { ANON_WEB_APP_URL, APP_PUBLIC_URL, JWT_SECRET, NODEMAILER_BYPASS_ENABLED } = require('../config/env');
-const { sendPasswordResetCodeEmail, sendVerificationCodeEmail } = require('../services/emailService');
+const { sendPasswordResetCodeEmail, sendVerificationCodeEmail, sendAccountDeletionCodeEmail } = require('../services/emailService');
 const {
   EMAIL_VERIFICATION_OTP_TTL_MS,
   MAX_OTP_ATTEMPTS,
@@ -25,6 +26,10 @@ const {
   validateQrCode,
 } = require('../utils/validation');
 const { getEffectiveVisitorStatus } = require('../utils/visitorAvailability');
+const { startAnonymousChatSession, notifyHostAboutChatStart, roomForV2Conversation, roomForV2Host } = require('../websocket/chatFlow');
+const { deleteAccountData, isPersonalAccountRole } = require('../services/accountDeletion');
+const { getIO, disconnectUserSockets } = require('../websocket');
+const { CHAT_EVENTS } = require('../websocket/chatContract');
 
 function createToken(user, rememberMe = false) {
   return jwt.sign(
@@ -178,7 +183,7 @@ async function registerHost(req, res) {
       message: 'Cuenta creada. Revisa tu correo para verificarla.',
     });
   } catch (error) {
-    console.error('Error registrando host:', error);
+    console.error('Error registrando host');
     return res.status(500).json({ error: 'No pudimos crear la cuenta' });
   }
 }
@@ -240,7 +245,7 @@ async function getMyQr(req, res) {
       visitorSchedule: user.visitorSchedule || [],
     });
   } catch (error) {
-    console.error('Error generando QR dinamico:', error);
+    console.error('Error generando QR dinamico');
     return res.status(500).json({ error: 'No pudimos generar tu QR' });
   }
 }
@@ -257,6 +262,7 @@ async function login(req, res) {
 
     const user = await User.findOne({ email });
     if (!user) return res.status(400).json({ error: 'Correo o contrasena incorrectos' });
+    if (user.deletionRequestedAt) return res.status(403).json({ error: 'La eliminación de esta cuenta está pendiente.', code: 'ACCOUNT_DELETION_PENDING' });
 
     if (user.emailVerified === false) {
       return res.status(403).json({
@@ -291,7 +297,7 @@ async function login(req, res) {
       },
     });
   } catch (error) {
-    console.error('Error en login:', error);
+    console.error('Error en login');
     return res.status(500).json({ error: 'No pudimos iniciar sesion' });
   }
 }
@@ -306,8 +312,134 @@ async function getMe(req, res) {
 
     return res.json(buildUserPayload(user));
   } catch (error) {
-    console.error('Error obteniendo datos del usuario:', error);
+    console.error('Error obteniendo datos del usuario');
     return res.status(500).json({ error: 'No pudimos cargar tus datos' });
+  }
+}
+
+async function createGuestSession(req, res) {
+  try {
+    const result = await startAnonymousChatSession({
+      qrCode: req.body?.qrCode,
+      guestName: req.body?.guestName,
+      initialMessage: req.body?.initialMessage,
+      protocolVersion: 2,
+    });
+    const conversationId = result.conversationId;
+    const hostId = String(result.conversation.hostId);
+    const guestToken = jwt.sign({
+      purpose: 'socket-guest-v2', conversationId, hostId,
+      qrCode: result.conversation.qrCode,
+    }, JWT_SECRET, { expiresIn: '24h' });
+    let io = null;
+    try { io = getIO(); } catch { /* REST can run in isolated tests without Socket.IO. */ }
+    if (io) {
+      const event = { ok: true, conversation: result.conversation, message: result.message };
+      io.to(roomForV2Host(hostId)).emit(CHAT_EVENTS.CONVERSATION_UPDATED, event);
+      io.to(roomForV2Conversation(conversationId)).emit(CHAT_EVENTS.MESSAGE_NEW, event);
+      void notifyHostAboutChatStart({ ...result, io, protocolVersion: 2 }).catch(() => {});
+    }
+    return res.status(201).json({
+      ok: true,
+      conversationId,
+      guestToken,
+      expiresAt: result.conversation.expireAt || result.conversation.timeoutAt,
+      guestName: result.conversation.guestName,
+      host: {
+        name: result.host?.name || null,
+        visitorDisplayName: result.host?.visitorDisplayName || null,
+        visitorWelcomeMessage: result.host?.visitorWelcomeMessage || null,
+        visitorStatus: result.host?.visitorStatus || null,
+        effectiveVisitorStatus: result.host?.effectiveVisitorStatus || null,
+        visitorSchedule: result.host?.visitorSchedule || [],
+      },
+    });
+  } catch (error) {
+    const status = error?.code === 'host_not_found' ? 404 : error?.code === 'visitor_unavailable' ? 409 : 400;
+    return res.status(status).json({ error: error?.message || 'No pudimos iniciar la conversación' });
+  }
+}
+
+async function deleteMyAccount(req, res) {
+  const password = req.body?.password;
+  if (typeof password !== 'string' || password.length < 1 || password.length > 128) {
+    return res.status(400).json({ error: 'Ingresá tu contraseña para confirmar la eliminación.', code: 'REAUTH_REQUIRED' });
+  }
+  try {
+    const user = await User.findById(req.user._id);
+    if (!user) return res.status(200).json({ success: true, alreadyDeleted: true });
+    if (!isPersonalAccountRole(user.role)) return res.status(403).json({ error: 'Esta cuenta debe gestionarse por soporte.', code: 'ACCOUNT_ROLE_RESTRICTED' });
+    if (!user.password || !(await bcrypt.compare(password, user.password))) {
+      return res.status(403).json({ error: 'La contraseña no es correcta.', code: 'REAUTH_FAILED' });
+    }
+    let io = null;
+    try { io = getIO(); } catch { /* Account cleanup remains safe when sockets are offline. */ }
+    const result = await deleteAccountData({ user, io });
+    return res.status(200).json({ success: true, ...result });
+  } catch (error) {
+    console.error('Account deletion incomplete', { code: error?.code || 'cleanup_failed' });
+    return res.status(503).json({ error: 'La eliminación quedó pendiente. Volvé a intentarlo para completar el proceso.', code: 'DELETION_PENDING' });
+  }
+}
+
+async function requestAccountDeletion(req, res) {
+  const email = validateEmail(req.body?.email);
+  if (!email) return res.status(400).json({ error: 'Ingresá un correo válido.' });
+  try {
+    const user = await User.findOne({ email });
+    if (user && isPersonalAccountRole(user.role) && user.password) {
+      const lastRequest = user.accountDeletionOtpRequestedAt;
+      if (!lastRequest || Date.now() - new Date(lastRequest).getTime() >= OTP_RESEND_COOLDOWN_MS) {
+        const code = generateOtpCode();
+        user.accountDeletionOtpHash = hashOtpCode({ email: user.email, purpose: 'account-deletion', code });
+        user.accountDeletionOtpExpiresAt = otpExpirationDate(PASSWORD_RESET_OTP_TTL_MS);
+        user.accountDeletionOtpRequestedAt = new Date();
+        user.accountDeletionOtpAttempts = 0;
+        await user.save();
+        void sendAccountDeletionCodeEmail({ to: user.email, name: user.name, code }).catch((emailError) => {
+          console.warn('Account deletion email delivery failed', { code: emailError?.code || 'email_delivery_failed' });
+        });
+      }
+    }
+    return res.json({ success: true, message: 'Si existe una cuenta asociada, enviamos un código de confirmación.' });
+  } catch {
+    return res.status(500).json({ error: 'No pudimos procesar la solicitud.' });
+  }
+}
+
+async function confirmAccountDeletion(req, res) {
+  const email = validateEmail(req.body?.email);
+  const code = normalizeOtpCode(req.body?.code);
+  if (!email || !isValidOtpFormat(code)) return res.status(400).json({ error: 'El correo o el código no son válidos.' });
+  try {
+    const user = await User.findOne({ email });
+    if (!user || !isPersonalAccountRole(user.role) || !user.accountDeletionOtpHash || isOtpExpired(user.accountDeletionOtpExpiresAt)) {
+      return res.status(400).json({ error: 'El código es inválido o venció. Solicitá uno nuevo.' });
+    }
+    if (user.accountDeletionOtpAttempts >= MAX_OTP_ATTEMPTS) {
+      await User.updateOne(
+        { _id: user._id, accountDeletionOtpHash: user.accountDeletionOtpHash, accountDeletionOtpAttempts: { $gte: MAX_OTP_ATTEMPTS } },
+        { $set: { accountDeletionOtpHash: null, accountDeletionOtpExpiresAt: null, accountDeletionOtpAttempts: 0 } },
+      );
+      return res.status(429).json({ error: 'Se alcanzó el máximo de intentos. Solicitá un código nuevo.' });
+    }
+    const expectedHash = Buffer.from(hashOtpCode({ email, purpose: 'account-deletion', code }), 'hex');
+    const storedHash = Buffer.from(String(user.accountDeletionOtpHash), 'hex');
+    const codeMatches = expectedHash.length === storedHash.length && timingSafeEqual(expectedHash, storedHash);
+    if (!codeMatches) {
+      const increment = await User.updateOne(
+        { _id: user._id, accountDeletionOtpHash: user.accountDeletionOtpHash, accountDeletionOtpExpiresAt: { $gt: new Date() }, accountDeletionOtpAttempts: { $lt: MAX_OTP_ATTEMPTS } },
+        { $inc: { accountDeletionOtpAttempts: 1 } },
+      );
+      if (!increment.modifiedCount) return res.status(429).json({ error: 'Se alcanzó el máximo de intentos. Solicitá un código nuevo.' });
+      return res.status(400).json({ error: 'El código es inválido o venció.' });
+    }
+    let io = null;
+    try { io = getIO(); } catch { /* HTTP-only environment. */ }
+    const result = await deleteAccountData({ user, io });
+    return res.json({ success: true, ...result });
+  } catch {
+    return res.status(503).json({ error: 'La eliminación quedó pendiente. Volvé a confirmar el código para completar el proceso.', code: 'DELETION_PENDING' });
   }
 }
 
@@ -321,7 +453,7 @@ async function getHostByQr(req, res) {
       });
     }
 
-    const host = await User.findOne({ qrCode, role: 'host' }).select('name email _id qrCode qrStatus visitorDisplayName visitorWelcomeMessage visitorStatus visitorSchedule');
+    const host = await User.findOne({ qrCode, role: 'host' }).select('name _id qrCode qrStatus visitorDisplayName visitorWelcomeMessage visitorStatus visitorSchedule');
 
     if (!host) {
       return res.status(404).json({
@@ -336,10 +468,8 @@ async function getHostByQr(req, res) {
 
     return res.json({
       host: {
-        email: host.email,
-        id: host._id,
-        name: host.name,
         qrCode: host.qrCode,
+        name: host.name,
         visitorDisplayName: host.visitorDisplayName || null,
         visitorWelcomeMessage: host.visitorWelcomeMessage || null,
         visitorStatus: host.visitorStatus || 'available',
@@ -349,7 +479,7 @@ async function getHostByQr(req, res) {
       success: true,
     });
   } catch (error) {
-    console.error('Error obteniendo host por QR:', error);
+    console.error('Error obteniendo host por QR');
     return res.status(500).json({
       error: 'No pudimos obtener la informacion de ese QR',
       success: false,
@@ -438,7 +568,7 @@ async function verifyEmail(req, res) {
       message: 'Correo verificado correctamente',
     });
   } catch (error) {
-    console.error('Error verificando email:', error);
+    console.error('Error verificando email');
     return res.status(500).json({ error: 'No pudimos verificar tu correo' });
   }
 }
@@ -497,7 +627,7 @@ async function resendEmailOtp(req, res) {
       nextAllowedAt: new Date(Date.now() + OTP_RESEND_COOLDOWN_MS),
     });
   } catch (error) {
-    console.error('Error reenviando codigo de verificacion:', error);
+    console.error('Error reenviando codigo de verificacion');
     return res.status(500).json({ error: 'No pudimos reenviar el codigo' });
   }
 }
@@ -543,7 +673,7 @@ async function forgotPassword(req, res) {
       nextAllowedAt: new Date(Date.now() + OTP_RESEND_COOLDOWN_MS),
     });
   } catch (error) {
-    console.error('Error iniciando recuperacion de contrasena:', error);
+    console.error('Error iniciando recuperacion de contrasena');
     return res.status(500).json({ error: 'No pudimos enviar el codigo de recuperacion' });
   }
 }
@@ -630,6 +760,7 @@ async function resetPassword(req, res) {
     user.tokenVersion = (Number(user.tokenVersion) || 0) + 1;
     clearPasswordResetOtp(user);
     await user.save();
+    disconnectUserSockets(user._id);
 
     const payload = {
       success: true,
@@ -643,7 +774,7 @@ async function resetPassword(req, res) {
 
     return res.json(payload);
   } catch (error) {
-    console.error('Error reseteando contrasena:', error);
+    console.error('Error reseteando contrasena');
     return res.status(500).json({ error: 'No pudimos actualizar la contrasena' });
   }
 }
@@ -682,7 +813,7 @@ async function resendPasswordResetOtp(req, res) {
       nextAllowedAt: new Date(Date.now() + OTP_RESEND_COOLDOWN_MS),
     });
   } catch (error) {
-    console.error('Error reenviando codigo de recuperacion:', error);
+    console.error('Error reenviando codigo de recuperacion');
     return res.status(500).json({ error: 'No pudimos reenviar el codigo de recuperacion' });
   }
 }
@@ -691,6 +822,10 @@ module.exports = {
   registerHost,
   login,
   getMe,
+  createGuestSession,
+  deleteMyAccount,
+  requestAccountDeletion,
+  confirmAccountDeletion,
   getHostByQr,
   getMyQr,
   verifyEmail,

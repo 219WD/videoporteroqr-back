@@ -12,6 +12,11 @@ const anonymousConversationSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    protocolVersion: {
+      type: Number,
+      enum: [1, 2],
+      default: 1,
+    },
     guestName: {
       type: String,
       required: true,

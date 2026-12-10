@@ -21,9 +21,9 @@ async function resolveOptionalUser(req) {
   }
 
   const payload = jwt.verify(token, JWT_SECRET);
-  const user = await User.findById(payload.id).select('_id role tokenVersion');
+  const user = await User.findById(payload.id).select('_id role tokenVersion deletionRequestedAt');
 
-  if (!user) {
+  if (!user || user.deletionRequestedAt) {
     throw new Error('No pudimos validar tu acceso');
   }
 
@@ -55,7 +55,6 @@ function serializePushToken(token) {
 async function registerPushToken(req, res) {
   try {
     logJson('[notifications:push-tokens:register:start]', {
-      authUserId: req.user?._id || null,
       hasTokenBody: Boolean(req.body?.expoPushToken || req.body?.token),
       platform: req.body?.platform || 'unknown',
     });
@@ -79,8 +78,6 @@ async function registerPushToken(req, res) {
     });
 
     logJson('[notifications:push-tokens:register:done]', {
-      userId: user?._id || null,
-      pushTokenId: pushToken?._id || null,
       platform: pushToken?.platform || null,
     });
 
@@ -97,7 +94,7 @@ async function registerPushToken(req, res) {
       return sendError(res, 401, 'No pudimos validar tu acceso');
     }
 
-    errorJson('[notifications:push-tokens:register:error]', error);
+    errorJson('[notifications:push-tokens:register:error]', { code: error?.code || error?.name || 'registration_failed' });
     return sendError(res, 500, 'No pudimos registrar el dispositivo');
   }
 }
@@ -113,7 +110,7 @@ async function listPushTokens(req, res) {
       count: tokens.length,
     });
   } catch (error) {
-    console.error('Error obteniendo push tokens:', error);
+    console.error('Error obteniendo push tokens');
     return sendError(res, 500, 'No pudimos obtener los dispositivos registrados');
   }
 }

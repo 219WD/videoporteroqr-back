@@ -7,7 +7,9 @@
   "scripts": {
     "start": "node index.js",
     "dev": "nodemon index.js",
-    "build": "node scripts/copy-public.js"
+    "build": "node scripts/copy-public.js",
+    "seed:staging": "node scripts/seedStaging.js",
+    "test:integration": "node --test test/integration.test.js"
   },
   "keywords": [],
   "author": "",
@@ -20,15 +22,16 @@
     "expo-server-sdk": "^4.0.0",
     "express": "^5.2.1",
     "jsonwebtoken": "^9.0.3",
-    "mongoose": "^8.20.4",
+    "mongoose": "9.13.3",
     "morgan": "^1.10.1",
-    "nodemailer": "^10.1.1",
+    "nodemailer": "10.1.4",
     "qrcode": "^1.5.4",
     "socket.io": "^4.8.3",
     "uuid": "^14.0.3",
     "winston": "^3.19.0"
   },
   "devDependencies": {
-    "nodemon": "^1.14.10"
+    "nodemon": "3.1.11",
+    "socket.io-client": "4.8.4"
   }
 }

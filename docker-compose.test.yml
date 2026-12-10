@@ -1,0 +1,17 @@
+services:
+  mongo-test:
+    container_name: porteroqr-mongo-test
+    image: mongo:7
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "127.0.0.1:27019:27017"
+    volumes:
+      - porteroqr_test_mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "quit(db.adminCommand('ping').ok ? 0 : 1)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  porteroqr_test_mongo_data:

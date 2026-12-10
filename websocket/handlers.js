@@ -12,10 +12,7 @@ const {
 const { CHAT_EVENTS } = require('./chatContract');
 const AnonymousConversation = require('../models/AnonymousConversation');
 const { createScopedLogger } = require('../utils/logger');
-const {
-  registerConversationPresence,
-  unregisterConversationPresence,
-} = require('./presence');
+const { unregisterConversationPresence } = require('./presence');
 
 const log = createScopedLogger('websocket:handlers');
 
@@ -50,7 +47,7 @@ function createConnectionHandlers(socket, { io, onDisconnect } = {}) {
     socket.data.role = 'host';
     socket.data.hostId = hostId;
     socket.join(roomForHost(hostId));
-    log.info('host:join', { socketId: socket.id, hostId });
+    log.info('host:join');
     socket.emit('host:joined', { hostId });
   });
 
@@ -69,16 +66,16 @@ function createConnectionHandlers(socket, { io, onDisconnect } = {}) {
       return;
     }
 
+    const storedConversation = await AnonymousConversation.findById(conversationId).lean();
+    if (!storedConversation || Number(storedConversation.protocolVersion || 1) !== 1) {
+      if (typeof ack === 'function') ack({ ok: false, error: 'not_authorized' });
+      return;
+    }
+
     socket.data.conversationId = conversationId;
     socket.data.role = role;
     socket.data.hostId = hostId || socket.data.hostId || null;
-    log.info('chat:join', {
-      socketId: socket.id,
-      conversationId,
-      role,
-      hostId: socket.data.hostId || null,
-      qrCode: qrCode || null,
-    });
+    log.info('chat:join', { protocolVersion: 1 });
 
     if (socket.data.previousConversationId && socket.data.previousConversationId !== conversationId) {
       unregisterConversationPresence({
@@ -89,12 +86,6 @@ function createConnectionHandlers(socket, { io, onDisconnect } = {}) {
     }
     socket.data.previousConversationId = conversationId;
     socket.join(roomForConversation(conversationId));
-    registerConversationPresence({
-      socketId: socket.id,
-      conversationId,
-      userId: socket.data.hostId,
-      role,
-    });
     if (hostId && role === 'host') {
       socket.join(roomForHost(hostId));
     }
@@ -117,7 +108,7 @@ function createConnectionHandlers(socket, { io, onDisconnect } = {}) {
         socket.emit(CHAT_EVENTS.CONVERSATION_STATE, response);
       }
     } catch (error) {
-      log.error('chat:join:error', { conversationId, error });
+      log.warn('chat:join:error');
       const response = {
         ok: false,
         error: 'No pudimos abrir la conversación',
@@ -163,10 +154,7 @@ function createConnectionHandlers(socket, { io, onDisconnect } = {}) {
       }
 
       void notifyHostAboutChatStart({ ...result, io }).catch((error) => {
-        log.warn('chat:session:start:push:error', {
-          conversationId,
-          error,
-        });
+        log.warn('chat:session:start:push:error');
       });
 
       if (typeof ack === 'function') {
@@ -180,10 +168,7 @@ function createConnectionHandlers(socket, { io, onDisconnect } = {}) {
         return;
       }
 
-      log.error('chat:session:start:error', {
-        error,
-        qrCode: getString(payload.qrCode) || null,
-      });
+      log.warn('chat:session:start:error', { code: error?.code || 'request_failed' });
 
       if (typeof ack === 'function') {
         ack({
@@ -204,6 +189,7 @@ function createConnectionHandlers(socket, { io, onDisconnect } = {}) {
         sender: payload.sender || socket.data.role || 'guest',
         senderName: payload.senderName || payload.guestName || payload.hostName || 'Visitante',
         text: payload.text || payload.message,
+        protocolVersion: 1,
         signal: requestAbortController.signal,
       });
 
@@ -225,10 +211,7 @@ function createConnectionHandlers(socket, { io, onDisconnect } = {}) {
 
       if (result.message.sender === 'guest') {
         void notifyHostAboutGuestMessage({ ...result, io }).catch((error) => {
-          log.warn('chat:message:push:error', {
-            conversationId: result.conversation.conversationId,
-            error,
-          });
+      log.warn('chat:message:push:error');
         });
       }
 
@@ -236,10 +219,7 @@ function createConnectionHandlers(socket, { io, onDisconnect } = {}) {
         ack(broadcastPayload);
       }
     } catch (error) {
-      log.error('chat:message:send:error', {
-        error,
-        conversationId: payload.conversationId || payload.callId || socket.data.conversationId || null,
-      });
+      log.warn('chat:message:send:error', { code: error?.code || 'request_failed' });
 
       const response = {
         ok: false,
@@ -279,6 +259,7 @@ function createConnectionHandlers(socket, { io, onDisconnect } = {}) {
         conversationId,
         messageId,
         status: 'delivered',
+        protocolVersion: 1,
         socketId: socket.id,
         signal: requestAbortController.signal,
       });
@@ -307,11 +288,7 @@ function createConnectionHandlers(socket, { io, onDisconnect } = {}) {
         ack(broadcastPayload);
       }
     } catch (error) {
-      log.warn('chat:message:delivered:error', {
-        conversationId,
-        messageId,
-        error,
-      });
+      log.warn('chat:message:delivered:error');
       if (typeof ack === 'function') {
         ack({ ok: false, error: 'No pudimos registrar la entrega' });
       }
@@ -327,6 +304,7 @@ function createConnectionHandlers(socket, { io, onDisconnect } = {}) {
         conversationId,
         messageId,
         status: 'read',
+        protocolVersion: 1,
         socketId: socket.id,
         signal: requestAbortController.signal,
       });
@@ -372,11 +350,7 @@ function createConnectionHandlers(socket, { io, onDisconnect } = {}) {
         ack(broadcastPayload);
       }
     } catch (error) {
-      log.warn('chat:message:read:error', {
-        conversationId,
-        messageId,
-        error,
-      });
+      log.warn('chat:message:read:error');
       if (typeof ack === 'function') {
         ack({ ok: false, error: 'No pudimos registrar la lectura' });
       }
@@ -384,12 +358,7 @@ function createConnectionHandlers(socket, { io, onDisconnect } = {}) {
   });
 
   socket.on('disconnect', () => {
-    log.info('disconnect', {
-      socketId: socket.id,
-      role: socket.data.role || null,
-      hostId: socket.data.hostId || null,
-      conversationId: socket.data.conversationId || null,
-    });
+    log.info('disconnect', { protocolVersion: 1 });
     if (socket.data.requestAbortController && !socket.data.requestAbortController.signal.aborted) {
       socket.data.requestAbortController.abort(new Error('Socket disconnected'));
     }

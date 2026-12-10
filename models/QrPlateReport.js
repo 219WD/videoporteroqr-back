@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 
 const QrPlateReportSchema = new mongoose.Schema({
-  user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+  user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, index: true },
   asset: { type: String, enum: ['qr', 'plate'], required: true },
   type: { type: String, enum: ['damaged', 'unreadable', 'lost', 'replacement', 'new_plate'], required: true },
   status: { type: String, enum: ['open', 'in_review', 'resolved', 'pending', 'in_production', 'ready_for_installation', 'installed', 'rejected'], default: 'open', index: true },

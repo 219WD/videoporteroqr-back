@@ -50,6 +50,14 @@ function roomForHost(hostId) {
   return `host:${hostId}`;
 }
 
+function roomForV2Conversation(conversationId) {
+  return `v2:conversation:${conversationId}`;
+}
+
+function roomForV2Host(hostId) {
+  return `v2:host:${hostId}`;
+}
+
 function serializeConversation(conversation) {
   if (!conversation) {
     return null;
@@ -125,7 +133,7 @@ async function resolveHostFromConversation(conversation, signal = null) {
   throwIfAborted(signal);
 
   const host = await User.findById(hostId)
-    .select('name email _id qrCode visitorDisplayName visitorWelcomeMessage visitorStatus visitorSchedule')
+    .select('name _id qrCode visitorDisplayName visitorWelcomeMessage visitorStatus visitorSchedule')
     .setOptions({
       signal,
       maxTimeMS: 5000,
@@ -144,7 +152,6 @@ async function resolveHostFromConversation(conversation, signal = null) {
     visitorStatus: host.visitorStatus || 'available',
     effectiveVisitorStatus: getEffectiveVisitorStatus(host),
     visitorSchedule: host.visitorSchedule || [],
-    email: host.email || null,
     qrCode: host.qrCode || null,
   };
 }
@@ -154,6 +161,7 @@ async function ensureConversation({
   hostId,
   guestName = 'Visitante',
   qrCode = null,
+  protocolVersion = 1,
   signal = null,
 }) {
   throwIfAborted(signal);
@@ -162,6 +170,28 @@ async function ensureConversation({
     signal,
     maxTimeMS: 5000,
   });
+
+  if (conversation && Number(conversation.protocolVersion || 1) !== Number(protocolVersion)) {
+    const protocolError = new Error('protocol_mismatch');
+    protocolError.code = 'protocol_mismatch';
+    throw protocolError;
+  }
+
+  const accountHostId = hostId || conversation?.hostId;
+  if (!accountHostId || (conversation?.hostId && hostId && String(conversation.hostId) !== String(hostId))) {
+    const ownerError = new Error('host_not_found');
+    ownerError.code = 'host_not_found';
+    throw ownerError;
+  }
+  const accountHost = await User.findById(accountHostId)
+    .select('_id role deletionRequestedAt')
+    .setOptions({ signal, maxTimeMS: 5000 })
+    .lean();
+  if (!accountHost || accountHost.role !== 'host' || accountHost.deletionRequestedAt) {
+    const ownerError = new Error('host_not_found');
+    ownerError.code = 'host_not_found';
+    throw ownerError;
+  }
 
   if (!conversation) {
     if (!hostId) {
@@ -172,6 +202,7 @@ async function ensureConversation({
     conversation = new AnonymousConversation({
       _id: conversationId,
       hostId,
+      protocolVersion,
       guestName: normalizeText(guestName) || 'Visitante',
       qrCode: qrCode || conversationId,
       actionType: 'message',
@@ -225,6 +256,7 @@ async function storeChatMessage({
   sender,
   senderName,
   text,
+  protocolVersion = 1,
   signal = null,
 }) {
   const cleanConversationId = normalizeText(conversationId);
@@ -270,6 +302,7 @@ async function storeChatMessage({
     hostId,
     guestName,
     qrCode,
+    protocolVersion,
     signal,
   });
 
@@ -321,6 +354,7 @@ async function updateMessageDeliveryStatus({
   conversationId,
   messageId,
   status,
+  protocolVersion = 1,
   socketId = null,
   signal = null,
 }) {
@@ -330,6 +364,9 @@ async function updateMessageDeliveryStatus({
   if (!cleanConversationId || !cleanMessageId) {
     throw new Error('conversationId y messageId requeridos');
   }
+
+  const conversation = await AnonymousConversation.findById(cleanConversationId).setOptions({ signal, maxTimeMS: 5000 }).lean();
+  if (!conversation || Number(conversation.protocolVersion || 1) !== Number(protocolVersion)) return null;
 
   const message = await AnonymousMessage.findOne({
     _id: cleanMessageId,
@@ -378,16 +415,18 @@ async function findHostByQr(qrCode, signal = null) {
 
   throwIfAborted(signal);
 
-  return User.findOne({ qrCode: cleanQrCode, role: 'host' })
-    .select('name email _id qrCode visitorDisplayName visitorWelcomeMessage visitorStatus visitorSchedule')
+  const host = await User.findOne({ qrCode: cleanQrCode, role: 'host', deletionRequestedAt: null })
+    .select('name _id qrCode qrStatus deletionRequestedAt visitorDisplayName visitorWelcomeMessage visitorStatus visitorSchedule')
     .setOptions({
       signal,
       maxTimeMS: 5000,
     })
     .lean();
+  if (!host || host.deletionRequestedAt || (host.qrStatus || 'active') !== 'active') return null;
+  return host;
 }
 
-async function notifyHostAboutChatStart({ conversation, message, io }) {
+async function notifyHostAboutChatStart({ conversation, message, io, protocolVersion = 1 }) {
   if (!conversation?.hostId || !message) {
     return null;
   }
@@ -395,7 +434,7 @@ async function notifyHostAboutChatStart({ conversation, message, io }) {
   const callId = conversation.conversationId || conversation.id || null;
   if (!callId) {
     log.warn('chat:session:start:push:missing-call-id', {
-      hostId: conversation.hostId,
+      protocolVersion,
     });
     return null;
   }
@@ -418,10 +457,11 @@ async function notifyHostAboutChatStart({ conversation, message, io }) {
       message: message.text,
       type: 'chat_started',
     },
+    protocolVersion,
   });
 }
 
-async function notifyHostAboutGuestMessage({ conversation, message, io }) {
+async function notifyHostAboutGuestMessage({ conversation, message, io, protocolVersion = 1 }) {
   if (!conversation?.hostId || message?.sender !== 'guest') {
     return null;
   }
@@ -429,8 +469,7 @@ async function notifyHostAboutGuestMessage({ conversation, message, io }) {
   const callId = conversation.conversationId || conversation.id || null;
   if (!callId) {
     log.warn('chat:message:push:missing-call-id', {
-      hostId: conversation.hostId,
-      messageId: message.id || null,
+      protocolVersion,
     });
     return null;
   }
@@ -453,6 +492,7 @@ async function notifyHostAboutGuestMessage({ conversation, message, io }) {
       message: message.text,
       type: 'chat_message',
     },
+    protocolVersion,
   });
 }
 
@@ -460,6 +500,7 @@ async function startAnonymousChatSession({
   qrCode,
   guestName,
   initialMessage,
+  protocolVersion = 1,
   signal = null,
 }) {
   const cleanQrCode = validateQrCode(qrCode);
@@ -503,6 +544,7 @@ async function startAnonymousChatSession({
     sender: 'guest',
     senderName: cleanGuestName,
     text: cleanInitialMessage,
+    protocolVersion,
     signal,
   });
 
@@ -516,7 +558,6 @@ async function startAnonymousChatSession({
       visitorStatus: host.visitorStatus || 'available',
       effectiveVisitorStatus,
       visitorSchedule: host.visitorSchedule || [],
-      email: host.email || null,
       qrCode: host.qrCode || null,
     },
     ...result,
@@ -530,6 +571,8 @@ module.exports = {
   notifyHostAboutGuestMessage,
   roomForConversation,
   roomForHost,
+  roomForV2Conversation,
+  roomForV2Host,
   resolveHostFromConversation,
   serializeConversation,
   serializeMessage,

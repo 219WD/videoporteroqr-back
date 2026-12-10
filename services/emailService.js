@@ -6,6 +6,7 @@ const {
   NODEMAILER_BYPASS_ENABLED,
 } = require('../config/env');
 const { createScopedLogger } = require('../utils/logger');
+const { assertStagingEmailAllowed } = require('../config/stagingSafety');
 
 const mailLogger = createScopedLogger('email');
 
@@ -253,15 +254,14 @@ function buildOtpEmailText({ title, intro, code, footer, expiryLabel }) {
 }
 
 async function sendEmail({ to, subject, html, text }) {
+  assertStagingEmailAllowed(to);
   mailLogger.info('Preparando envio de email', {
-    to,
     subject,
     bypassed: NODEMAILER_BYPASS_ENABLED,
   });
 
   if (NODEMAILER_BYPASS_ENABLED) {
     mailLogger.info('Envio de email omitido por bypass', {
-      to,
       subject,
     });
     return { bypassed: true, to, subject };
@@ -279,7 +279,6 @@ async function sendEmail({ to, subject, html, text }) {
     });
 
     mailLogger.info('Email enviado correctamente', {
-      to,
       subject,
       messageId: info.messageId,
       accepted: info.accepted,
@@ -295,9 +294,8 @@ async function sendEmail({ to, subject, html, text }) {
     };
   } catch (error) {
     mailLogger.error('Error enviando email', {
-      to,
-      subject,
-      error,
+      errorName: error?.name || 'Error',
+      errorCode: error?.code || null,
     });
     throw error;
   }
@@ -369,7 +367,26 @@ async function sendPasswordResetCodeEmail({ to, name, code }) {
   });
 }
 
+async function sendAccountDeletionCodeEmail({ to, name, code }) {
+  if (NODEMAILER_BYPASS_ENABLED) {
+    return { bypassed: true, to, purpose: 'account-deletion' };
+  }
+
+  const title = 'Confirmar eliminación de cuenta';
+  const intro = `Hola${name ? ` ${name}` : ''}, recibimos una solicitud para eliminar tu cuenta de Albiero Video Portero.`;
+  const footer = 'Ingresá este código en la página de eliminación para confirmar la solicitud. Si no la iniciaste, ignorá este mensaje.';
+  const expiryLabel = 'Este código vence en pocos minutos.';
+
+  return sendEmail({
+    to,
+    subject: title,
+    html: buildOtpEmailHtml({ title, intro, code, footer, ctaLabel: 'Confirmar eliminación', ctaUrl: APP_PUBLIC_URL, accentLabel: 'Eliminación de cuenta', expiryLabel }),
+    text: buildOtpEmailText({ title, intro, code, footer, expiryLabel }),
+  });
+}
+
 module.exports = {
   sendVerificationCodeEmail,
   sendPasswordResetCodeEmail,
+  sendAccountDeletionCodeEmail,
 };

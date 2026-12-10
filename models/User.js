@@ -30,6 +30,11 @@ const UserSchema = new mongoose.Schema({
   passwordResetRequestedAt: { type: Date, default: null },
   passwordResetAttempts: { type: Number, default: 0 },
   tokenVersion: { type: Number, default: 0 },
+  deletionRequestedAt: { type: Date, default: null, index: true },
+  accountDeletionOtpHash: { type: String, default: null },
+  accountDeletionOtpExpiresAt: { type: Date, default: null },
+  accountDeletionOtpRequestedAt: { type: Date, default: null },
+  accountDeletionOtpAttempts: { type: Number, default: 0 },
   createdAt: { type: Date, default: Date.now }
 });
 

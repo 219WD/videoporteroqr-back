@@ -5,11 +5,11 @@ const cors = require('cors')
 const morgan = require('morgan')
 const { randomUUID } = require('crypto')
 
-const { ALLOWED_ORIGINS, APP_PUBLIC_URL, MONGO_URI, NODE_ENV, PORT } = require('./config/env')
+const { ALLOWED_ORIGINS, APP_PUBLIC_URL, NODE_ENV, PORT } = require('./config/env')
 const { buildCorsOptions, createRateLimiter, securityHeaders } = require('./middleware/security')
 const { createScopedLogger, logger: baseLogger } = require('./utils/logger')
-const { seedAdminUser } = require('./scripts/seedAdmin')
 const { initializeWebSocket } = require('./websocket')
+const { ensureDatabase } = require('./config/database')
 
 const authRoutes = require('./routes/auth')
 const dashRoutes = require('./routes/dashboard')
@@ -35,7 +35,7 @@ function createApp() {
   app.use(express.json({ limit: '1mb' }));
   morgan.token('id', (req) => req.requestId || '-');
   app.use(
-    morgan(':date[iso] :remote-addr :method :url :status :res[content-length] - :response-time ms req=:id origin=":req[origin]" ua=":user-agent"', {
+    morgan(':date[iso] :method :status :res[content-length] - :response-time ms req=:id', {
       stream: {
         write: (message) => {
           httpLogger.http(message.trim());
@@ -43,6 +43,20 @@ function createApp() {
       },
     }),
   );
+  app.get('/health', async (req, res) => {
+    try {
+      if (!mongoose.connection.db) return res.status(503).json({ status: 'unavailable' });
+      await mongoose.connection.db.command({ ping: 1 });
+      return res.status(200).json({ status: 'ok' });
+    } catch {
+      return res.status(503).json({ status: 'unavailable' });
+    }
+  });
+  app.use((req, res, next) => {
+    ensureDatabase()
+      .then(() => next())
+      .catch(() => res.status(503).json({ error: 'Servicio temporalmente no disponible', success: false }));
+  });
   const publicLimiter = createRateLimiter({
     max: 120,
     message: 'Demasiadas solicitudes desde esta IP',
@@ -53,6 +67,14 @@ function createApp() {
     message: 'Demasiados intentos de autenticacion',
     windowMs: 15 * 60 * 1000,
   });
+  const guestSessionLimiter = createRateLimiter({
+    max: 10,
+    message: 'Demasiadas solicitudes para iniciar conversaciones',
+    windowMs: 15 * 60 * 1000,
+  });
+  app.use('/auth/guest-sessions', guestSessionLimiter);
+  const accountDeletionLimiter = createRateLimiter({ max: 5, message: 'Demasiados intentos de eliminación', windowMs: 15 * 60 * 1000 });
+  app.use(['/auth/account-deletion/request', '/auth/account-deletion/confirm'], accountDeletionLimiter);
 
   app.use(
     [
@@ -74,14 +96,6 @@ function createApp() {
   app.use('/backoffice', backofficeRoutes);
   app.use('/notifications', notificationRoutes);
   app.use('/server', serverRoutes);
-
-  app.get('/health', (req, res) => {
-    res.json({
-      service: 'VideoPortero Backend',
-      status: 'ok',
-      timestamp: new Date().toISOString(),
-    });
-  });
 
   app.get('/', (req, res) => {
     res.type('text/plain').send('ok');
@@ -118,12 +132,7 @@ function createApp() {
 }
 
 async function start() {
-  const app = createApp();
-  const server = http.createServer(app);
-
-  await mongoose.connect(MONGO_URI);
-  await seedAdminUser();
-  initializeWebSocket(server);
+  await ensureDatabase();
   logger.info('MongoDB conectado');
 
   server.once('error', (error) => {
@@ -138,15 +147,28 @@ async function start() {
   });
 }
 
-process.on('unhandledRejection', (reason) => {
-  logger.critical('Unhandled promise rejection', { reason });
-});
+const app = createApp();
+const server = http.createServer(app);
+initializeWebSocket(server);
 
-process.on('uncaughtException', (error) => {
-  logger.critical('Uncaught exception', { error });
-});
+if (require.main === module) {
+  process.on('unhandledRejection', (reason) => {
+    logger.critical('Unhandled promise rejection', { reason });
+  });
 
-start().catch((error) => {
-  logger.critical('No fue posible iniciar el servidor', { error });
-  process.exit(1);
-});
+  process.on('uncaughtException', (error) => {
+    logger.critical('Uncaught exception', { error });
+  });
+
+  start().catch((error) => {
+    logger.critical('No fue posible iniciar el servidor', { error });
+    process.exit(1);
+  });
+}
+
+module.exports = server;
+module.exports.app = app;
+module.exports.server = server;
+module.exports.createApp = createApp;
+module.exports.start = start;
+module.exports.ensureDatabase = ensureDatabase;

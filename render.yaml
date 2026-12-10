@@ -1,0 +1,44 @@
+services:
+  - type: web
+    runtime: node
+    name: videoporteroqr-back-staging
+    repo: https://github.com/219WD/videoporteroqr-back
+    branch: staging
+    region: ohio
+    plan: 0.5c-512mb
+    numInstances: 1
+    autoDeployTrigger: off
+    buildCommand: npm ci
+    startCommand: node index.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: 24.14.1
+      - key: NODE_ENV
+        value: production
+      - key: PORTEROQR_ENVIRONMENT
+        value: staging
+      - key: LEGACY_SOCKET_PROTOCOL_ENABLED
+        value: "false"
+      - key: NODEMAILER_BYPASS_ENABLED
+        value: "false"
+      - key: STAGING_PUSH_ENABLED
+        value: "false"
+      - key: MONGO_URI
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: OTP_SECRET
+        sync: false
+      - key: APP_PUBLIC_URL
+        sync: false
+      - key: ANON_WEB_APP_URL
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: NODEMAILER_USER
+        sync: false
+      - key: NODEMAILER_PASSWORD
+        sync: false
+      - key: STAGING_EMAIL_ALLOWLIST
+        sync: false

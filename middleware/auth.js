@@ -26,6 +26,10 @@ async function authMiddleware(req, res, next) {
       return res.status(401).json({ error: 'No pudimos validar tu acceso. Inicia sesion de nuevo.' });
     }
 
+    if (user.deletionRequestedAt) {
+      return res.status(401).json({ error: 'La cuenta está en proceso de eliminación.', code: 'ACCOUNT_DELETION_PENDING' });
+    }
+
     const tokenVersion = Number.isFinite(Number(data.ver)) ? Number(data.ver) : 0;
     const currentVersion = Number.isFinite(Number(user.tokenVersion)) ? Number(user.tokenVersion) : 0;
 
@@ -37,6 +41,22 @@ async function authMiddleware(req, res, next) {
     return next();
   } catch (error) {
     return res.status(401).json({ error: 'No pudimos validar tu acceso. Inicia sesion de nuevo.' });
+  }
+}
+
+async function accountDeletionAuthMiddleware(req, res, next) {
+  const token = extractBearerToken(req.headers.authorization);
+  if (!token) return res.status(401).json({ error: 'Necesitas iniciar sesion de nuevo.' });
+  try {
+    const data = jwt.verify(token, JWT_SECRET);
+    const user = await User.findById(data.id);
+    const tokenVersion = Number.isFinite(Number(data.ver)) ? Number(data.ver) : 0;
+    const currentVersion = Number.isFinite(Number(user?.tokenVersion)) ? Number(user.tokenVersion) : 0;
+    if (!user || tokenVersion !== currentVersion) return res.status(401).json({ error: 'No pudimos validar tu acceso.' });
+    req.user = user;
+    return next();
+  } catch {
+    return res.status(401).json({ error: 'No pudimos validar tu acceso.' });
   }
 }
 
@@ -56,5 +76,6 @@ function roleGuard(...allowed) {
 
 module.exports = {
   authMiddleware,
+  accountDeletionAuthMiddleware,
   roleGuard,
 };

@@ -48,6 +48,21 @@ const ALLOWED_ORIGINS = [...new Set([...configuredAllowedOrigins, ...localDevelo
 const ADMIN_NAME = process.env.ADMIN_NAME || '';
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL || '';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
+const PORTEROQR_ENVIRONMENT = process.env.PORTEROQR_ENVIRONMENT || '';
+const STAGING_PUSH_ENABLED = String(process.env.STAGING_PUSH_ENABLED || 'false').toLowerCase() === 'true';
+const STAGING_PUSH_TOKEN_ALLOWLIST = process.env.STAGING_PUSH_TOKEN_ALLOWLIST || '';
+
+require('./stagingSafety').validateStagingEnvironment(process.env, {
+  mongoUri: MONGO_URI,
+  jwtSecret: JWT_SECRET,
+  otpSecret: process.env.OTP_SECRET || '',
+  appPublicUrl: APP_PUBLIC_URL,
+  anonWebAppUrl: ANON_WEB_APP_URL,
+  allowedOrigins: ALLOWED_ORIGINS,
+  nodeMailerUser: NODEMAILER_USER,
+  nodeMailerPassword: NODEMAILER_PASSWORD,
+  nodeMailerBypassEnabled: NODEMAILER_BYPASS_ENABLED,
+});
 
 module.exports = {
   PORT,
@@ -66,4 +81,7 @@ module.exports = {
   ADMIN_NAME,
   ADMIN_EMAIL,
   ADMIN_PASSWORD,
+  PORTEROQR_ENVIRONMENT,
+  STAGING_PUSH_ENABLED,
+  STAGING_PUSH_TOKEN_ALLOWLIST,
 };

@@ -4,6 +4,8 @@ const { Expo } = require('expo-server-sdk');
 const PushToken = require('../models/PushToken');
 const { errorJson, logJson, warnJson } = require('../utils/logging');
 const { hasHostPresence } = require('../websocket/presence');
+const { PORTEROQR_ENVIRONMENT, STAGING_PUSH_ENABLED, STAGING_PUSH_TOKEN_ALLOWLIST } = require('../config/env');
+const { filterStagingPushMessages } = require('../config/stagingSafety');
 
 const expo = new Expo();
 const recentNotificationIds = new Map();
@@ -15,14 +17,6 @@ function toObjectIdString(value) {
 
 function normalizeToken(token) {
   return typeof token === 'string' ? token.trim() : '';
-}
-
-function safeTokenPrefix(token, length = 24) {
-  if (typeof token !== 'string' || token.length === 0) {
-    return null;
-  }
-
-  return token.slice(0, length);
 }
 
 async function upsertPushToken({
@@ -38,20 +32,15 @@ async function upsertPushToken({
   const token = normalizeToken(expoPushToken);
 
   logJson('[push:token:upsert:start]', {
-    userId: toObjectIdString(userId),
-    deviceId: deviceId || null,
     platform: platform || 'unknown',
     expoProjectId: expoProjectId || null,
     appVersion: appVersion || null,
     enabled: enabled !== false,
-    tokenPrefix: safeTokenPrefix(token),
     metadataKeys: metadata && typeof metadata === 'object' ? Object.keys(metadata) : [],
   });
 
   if (!token) {
     warnJson('[push:token:upsert:missing-token]', {
-      userId: toObjectIdString(userId),
-      deviceId: deviceId || null,
       platform: platform || 'unknown',
     });
     throw new Error('Push token requerido');
@@ -84,9 +73,6 @@ async function upsertPushToken({
     },
   ).then((savedToken) => {
     logJson('[push:token:upsert:done]', {
-      tokenId: savedToken?._id || null,
-      userId: savedToken?.user || null,
-      deviceId: savedToken?.deviceId || null,
       platform: savedToken?.platform || null,
       expoProjectId: savedToken?.expoProjectId || null,
       enabled: savedToken?.enabled ?? null,
@@ -104,7 +90,7 @@ async function listPushTokensForUser(userId) {
   }
 
   logJson('[push:tokens:list:user:start]', {
-    userId: toObjectIdString(userId),
+    operation: 'list-user-tokens',
   });
 
   const tokens = await PushToken.find({
@@ -113,9 +99,7 @@ async function listPushTokensForUser(userId) {
   }).lean();
 
   logJson('[push:tokens:list:user:done]', {
-    userId: toObjectIdString(userId),
     tokenCount: tokens.length,
-    tokenPrefixes: tokens.slice(0, 10).map((item) => safeTokenPrefix(item.token)),
   });
 
   return tokens;
@@ -130,7 +114,6 @@ async function listAllEnabledPushTokens() {
 
   logJson('[push:tokens:list:all:done]', {
     tokenCount: tokens.length,
-    tokenPrefixes: tokens.slice(0, 10).map((item) => safeTokenPrefix(item.token)),
   });
 
   return tokens;
@@ -140,7 +123,7 @@ async function clearPushTokenAssociation(expoPushToken) {
   const token = normalizeToken(expoPushToken);
 
   logJson('[push:token:clear:start]', {
-    tokenPrefix: safeTokenPrefix(token),
+    operation: 'clear-association',
   });
 
   if (!token) {
@@ -162,8 +145,6 @@ async function clearPushTokenAssociation(expoPushToken) {
     },
   ).then((savedToken) => {
     logJson('[push:token:clear:done]', {
-      tokenId: savedToken?._id || null,
-      tokenPrefix: safeTokenPrefix(savedToken?.token),
       enabled: savedToken?.enabled ?? null,
       lastSeenAt: savedToken?.lastSeenAt || null,
     });
@@ -196,12 +177,30 @@ async function sendExpoPushMessages(messages) {
     return [];
   }
 
+  if (PORTEROQR_ENVIRONMENT === 'staging') {
+    const allowedMessages = filterStagingPushMessages(messages, {
+      PORTEROQR_ENVIRONMENT,
+      STAGING_PUSH_ENABLED: String(STAGING_PUSH_ENABLED),
+      STAGING_PUSH_TOKEN_ALLOWLIST,
+    });
+    if (allowedMessages.length === 0) {
+      warnJson('[push:expo:send:staging-blocked]', { requestedCount: messages.length });
+      return [];
+    }
+    if (allowedMessages.length !== messages.length) {
+      warnJson('[push:expo:send:staging-filtered]', {
+        requestedCount: messages.length,
+        allowedCount: allowedMessages.length,
+      });
+    }
+    messages = allowedMessages;
+  }
+
   const results = [];
   const chunks = expo.chunkPushNotifications(messages);
   logJson('[push:expo:send:start]', {
     messageCount: messages.length,
     chunkCount: chunks.length,
-    messageTokens: messages.slice(0, 10).map((item) => safeTokenPrefix(item?.to)),
   });
 
   for (const [chunkIndex, chunk] of chunks.entries()) {
@@ -209,7 +208,6 @@ async function sendExpoPushMessages(messages) {
       logJson('[push:expo:send:chunk:start]', {
         chunkIndex,
         chunkSize: chunk.length,
-        tokenPrefixes: chunk.slice(0, 10).map((item) => safeTokenPrefix(item?.to)),
       });
 
       const tickets = await expo.sendPushNotificationsAsync(chunk);
@@ -218,9 +216,7 @@ async function sendExpoPushMessages(messages) {
         ticketCount: tickets.length,
         tickets: tickets.map((ticket) => ({
           status: ticket?.status || null,
-          id: ticket?.id || null,
-          message: ticket?.message || null,
-          details: ticket?.details || null,
+          hasError: ticket?.status === 'error',
         })),
       });
 
@@ -255,8 +251,7 @@ async function sendExpoPushMessages(messages) {
               chunkIndex,
               receiptChunkIndex,
               receiptCount: receiptIdChunk.length,
-              receiptIds: receiptIdChunk,
-              receiptKeys: receipts ? Object.keys(receipts) : [],
+              receiptCountReturned: Object.keys(receipts || {}).length,
             });
 
             receiptResults.push({
@@ -270,7 +265,8 @@ async function sendExpoPushMessages(messages) {
               chunkIndex,
               receiptChunkIndex,
               receiptCount: receiptIdChunk.length,
-              error,
+              errorName: error?.name || 'Error',
+              errorCode: error?.code || null,
             });
             receiptResults.push({
               ok: false,
@@ -306,7 +302,8 @@ async function sendExpoPushMessages(messages) {
       errorJson('[push:expo:send:chunk:error]', {
         chunkIndex,
         chunkSize: chunk.length,
-        error,
+        errorName: error?.name || 'Error',
+        errorCode: error?.code || null,
       });
       results.push({
         ok: false,
@@ -330,13 +327,12 @@ async function sendPushNotificationToUser({
 }) {
   const tokens = await listPushTokensForUser(userId);
   logJson('[push:delivery:user:tokens]', {
-    userId: toObjectIdString(userId),
     tokenCount: tokens.length,
   });
 
   if (!tokens.length) {
     warnJson('[push:delivery:user:no-tokens]', {
-      userId: toObjectIdString(userId),
+      event: 'no_tokens',
     });
     return {
       delivered: false,
@@ -350,17 +346,12 @@ async function sendPushNotificationToUser({
     const isValid = Expo.isExpoPushToken(item.token);
 
     logJson('[push:delivery:user:token-check]', {
-      userId: toObjectIdString(userId),
-      tokenId: item._id || null,
-      tokenPrefix: safeTokenPrefix(item.token),
       isValid,
     });
 
     if (!isValid) {
       warnJson('[push:delivery:user:invalid-token]', {
-        userId: toObjectIdString(userId),
-        tokenId: item._id || null,
-        tokenPrefix: typeof item.token === 'string' ? item.token.slice(0, 24) : null,
+        event: 'invalid_token',
       });
     }
 
@@ -388,10 +379,7 @@ async function sendPushNotificationToUser({
   );
 
   logJson('[push:delivery:user:messages]', {
-    userId: toObjectIdString(userId),
     messageCount: messages.length,
-    tokenPrefixes: messages.slice(0, 10).map((item) => safeTokenPrefix(item.to)),
-    title,
     bodyLength: typeof body === 'string' ? body.length : 0,
   });
 
@@ -400,7 +388,6 @@ async function sendPushNotificationToUser({
   const accepted = results.length > 0 && results.every((result) => result.ok);
 
   logJson('[push:delivery:user:results]', {
-    userId: toObjectIdString(userId),
     tokenCount: validTokens.length,
     results: results.map((result) => ({
       ok: result.ok,
@@ -442,7 +429,6 @@ async function sendPushNotificationToAll({
 
   logJson('[push:delivery:all:valid-tokens]', {
     tokenCount: validTokens.length,
-    tokenPrefixes: validTokens.slice(0, 10).map((item) => safeTokenPrefix(item.token)),
   });
 
   const messages = validTokens.map((item) =>
@@ -458,8 +444,6 @@ async function sendPushNotificationToAll({
 
   logJson('[push:delivery:all:messages]', {
     messageCount: messages.length,
-    tokenPrefixes: messages.slice(0, 10).map((item) => safeTokenPrefix(item.to)),
-    title,
     bodyLength: typeof body === 'string' ? body.length : 0,
   });
 
@@ -493,11 +477,12 @@ async function dispatchNotification({
   body,
   data = {},
   sendPush = true,
+  protocolVersion = 1,
 }) {
   const notificationId = payload.notificationId || randomUUID();
   const previousDispatchAt = recentNotificationIds.get(notificationId);
   if (previousDispatchAt && Date.now() - previousDispatchAt < NOTIFICATION_DEDUPE_WINDOW_MS) {
-    logJson('[push:dispatch:deduplicated]', { notificationId, userId: toObjectIdString(userId) });
+    logJson('[push:dispatch:deduplicated]', { socketEvent });
     return {
       notificationId,
       socketDelivered: false,
@@ -524,17 +509,12 @@ async function dispatchNotification({
     ? hasHostPresence({ conversationId: notificationCallId, hostId: userId })
     : false;
   logJson('[push:dispatch:start]', {
-    notificationId,
-    userId: toObjectIdString(userId),
     socketEvent,
     sendPush,
-    title: title || payload.title || 'Nueva notificación',
     conversationHostPresent,
   });
 
   logJson('[push:dispatch:payload]', {
-    notificationId,
-    userId: toObjectIdString(userId),
     payloadKeys: payload && typeof payload === 'object' ? Object.keys(payload) : [],
     dataKeys: data && typeof data === 'object' ? Object.keys(data) : [],
   });
@@ -560,12 +540,8 @@ async function dispatchNotification({
   };
 
   logJson('[push:dispatch:route]', {
-    notificationId,
     socketEvent,
     type: notificationPayload.data.type || null,
-    screen: notificationPayload.data.screen || null,
-    callId: notificationPayload.data.callId || null,
-    params: notificationPayload.data.params || null,
   });
 
   const socketDelivered = Boolean(io && userId && !conversationHostPresent);
@@ -578,13 +554,12 @@ async function dispatchNotification({
   };
 
   if (socketDelivered) {
-    io.to(`host:${toObjectIdString(userId)}`).emit('notification:incoming', notificationPayload);
+    const room = Number(protocolVersion) >= 2 ? `v2:host:${toObjectIdString(userId)}` : `host:${toObjectIdString(userId)}`;
+    io.to(room).emit('notification:incoming', notificationPayload);
   }
 
   if (sendPush && !conversationHostPresent) {
     logJson('[push:dispatch:push:start]', {
-      notificationId,
-      userId: toObjectIdString(userId),
       socketEvent,
     });
     pushResult = userId
@@ -603,16 +578,12 @@ async function dispatchNotification({
 
   if (!sendPush || conversationHostPresent) {
     warnJson('[push:dispatch:push-disabled]', {
-      notificationId,
-      userId: toObjectIdString(userId),
       socketEvent,
       reason: conversationHostPresent ? 'host_in_conversation' : 'disabled',
     });
   }
 
   logJson('[push:dispatch:done]', {
-    notificationId,
-    userId: toObjectIdString(userId),
     socketEvent,
     socketDelivered,
     pushDelivered: pushResult.delivered || false,
