@@ -16,6 +16,8 @@ const dashRoutes = require('./routes/dashboard')
 const backofficeRoutes = require('./routes/backoffice')
 const notificationRoutes = require('./routes/notifications')
 const serverRoutes = require('./routes/server')
+const publicAppVersionRoutes = require('./routes/appVersion')
+const adminAppVersionRoutes = require('./routes/appVersionAdmin')
 
 const logger = createScopedLogger('app')
 const httpLogger = createScopedLogger('http')
@@ -62,6 +64,16 @@ function createApp() {
     message: 'Demasiadas solicitudes desde esta IP',
     windowMs: 60 * 1000,
   });
+  const appVersionLimiter = createRateLimiter({
+    max: 60,
+    message: 'Demasiadas consultas de versión desde esta IP',
+    windowMs: 60 * 1000,
+  });
+  const appVersionAdminLimiter = createRateLimiter({
+    max: 30,
+    message: 'Demasiados cambios de configuración desde esta IP',
+    windowMs: 60 * 1000,
+  });
   const authLimiter = createRateLimiter({
     max: 10,
     message: 'Demasiados intentos de autenticacion',
@@ -92,6 +104,8 @@ function createApp() {
   app.use(['/dashboard/qr/report'], publicLimiter);
 
   app.use('/auth', authRoutes);
+  app.use('/api/app', appVersionLimiter, publicAppVersionRoutes);
+  app.use('/api/admin/app', appVersionAdminLimiter, adminAppVersionRoutes);
   app.use('/dashboard', dashRoutes);
   app.use('/backoffice', backofficeRoutes);
   app.use('/notifications', notificationRoutes);

@@ -167,12 +167,74 @@ test('real Express, Socket.IO and disposable MongoDB integration', { skip: block
       }
     });
 
+    await t.test('public application version endpoint is available before login and starts non-blocking', async () => {
+      const response = await fetch(`${serverAddress}/api/app/version`);
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.equal(body.android.minimumVersion, '0.0.0');
+      assert.equal(body.ios.minimumVersion, '0.0.0');
+      assert.equal(body.maintenance.enabled, false);
+      assert.equal(Object.hasOwn(body, 'updatedBy'), false);
+      assert.equal(Object.hasOwn(body, '_id'), false);
+    });
+
     const resident = await createUser('host', 'resident-v2@example.test', 'qr-v2-000001');
     const otherResident = await createUser('host', 'resident-other@example.test', 'qr-v2-000002');
     const v2Conversation = await createConversation('call-v2-owned', resident, 2);
     const otherV2Conversation = await createConversation('call-v2-other', otherResident, 2);
     const v1Conversation = await createConversation('call-v1-legacy', resident, 1);
     await AnonymousMessage.create({ conversationId: v2Conversation._id, sender: 'guest', senderName: 'Visita', text: 'Mensaje V2' });
+
+    await t.test('application version changes are restricted to admins, validated and audited', async () => {
+      const noAuth = await fetch(`${serverAddress}/api/admin/app/version`);
+      assert.equal(noAuth.status, 401);
+
+      const residentToken = makeUserToken(resident);
+      const forbidden = await fetch(`${serverAddress}/api/admin/app/version`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${residentToken}` },
+        body: JSON.stringify({ maintenance: { enabled: true } }),
+      });
+      assert.equal(forbidden.status, 403);
+
+      const admin = await createUser('admin', 'version-admin@example.test', 'qr-version-admin');
+      const adminToken = makeUserToken(admin);
+      const invalid = await fetch(`${serverAddress}/api/admin/app/version`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ android: { minimumVersion: '2.0.0', latestVersion: '1.0.3' } }),
+      });
+      assert.equal(invalid.status, 400);
+
+      const missingConfirmation = await fetch(`${serverAddress}/api/admin/app/version`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ maintenance: { enabled: true } }),
+      });
+      assert.equal(missingConfirmation.status, 409);
+
+      const updated = await fetch(`${serverAddress}/api/admin/app/version`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({
+          android: { latestVersion: '1.0.3', latestBuild: 8, updateMessage: 'Actualización disponible.' },
+          maintenance: { title: 'Mantenimiento', message: 'Volvé pronto.' },
+        }),
+      });
+      assert.equal(updated.status, 200);
+      const adminBody = await updated.json();
+      assert.equal(adminBody.android.latestVersion, '1.0.3');
+      assert.equal(adminBody.android.latestBuild, 8);
+      assert.equal(adminBody.updatedBy.id, String(admin._id));
+      assert.equal(adminBody.updatedBy.email, admin.email);
+
+      const publicConfig = await fetch(`${serverAddress}/api/app/version`).then((response) => response.json());
+      assert.equal(publicConfig.android.latestVersion, '1.0.3');
+      assert.equal(publicConfig.maintenance.title, 'Mantenimiento');
+      assert.equal(Object.hasOwn(publicConfig, 'updatedBy'), false);
+      const AuditLog = require('../models/AuditLog');
+      assert.equal(await AuditLog.countDocuments({ eventType: 'mobile_app_version_config_updated', status: 'allowed' }), 1);
+    });
 
     await t.test('Socket.IO authentication, ownership, reconnect, expiry and legacy isolation', async () => {
       await assert.rejects(connectSocket({ protocolVersion: 2, token: 'invalid-token' }));
