@@ -46,7 +46,8 @@ Producción usa Node `24.14.1` / npm `11.11.0`, según comprobación manual del 
 | `EXPO_PUSH_API` | URL del servicio Expo Push; por defecto usa endpoint público de Expo | Opcional |
 | `CHAT_SESSION_TIMEOUT_MS` | Timeout de sesión de chat | Opcional; default del código |
 | `LOG_TIME_ZONE` | Zona horaria de logs | Opcional |
-| `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Bootstrap de administrador, si se decide usar | Opcionales; usar cuenta ficticia y contraseña exclusiva |
+| `ADMIN_BOOTSTRAP_ENABLED` | Habilita una única creación inicial de admin, protegida por transacción y marcador persistente | Opcional; default `false` |
+| `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Datos de bootstrap inicial cuando `ADMIN_BOOTSTRAP_ENABLED=true` | Sólo entonces; cuenta ficticia y contraseña exclusiva |
 
 `MONGODB_TEST_URI` es sólo para pruebas locales de integración y no va en Render. `STAGING_SEED_PASSWORD` es sólo para la ejecución local del seed y no se agrega a Render. El archivo `.env.staging.example` contiene espacios vacíos deliberados; mantener los valores reales en el gestor seguro correspondiente. Nunca copiar `.env` de producción.
 
@@ -186,3 +187,33 @@ La compilación web y los exports JS locales pasaron, pero el estado global sigu
 - `git ls-remote --heads origin main staging` confirmó en los tres repositorios que `main` remoto coincide con el `main` local (backend `d90fe4e`, web `72e1a80`, móvil `4ad005f`) y que todavía no hay ramas remotas `staging`. No hay refs staging remotas existentes que puedan activar un despliegue. Los workflows del móvil son manuales. Los comandos de publicación se limitan a `git push -u origin staging`, sin force ni referencias a `main`.
 
 **Gate actualizado:** validaciones Atlas y producción-dependency-audit aceptadas con la evidencia manual anterior. GO para commits y pushes exclusivamente a `staging`. Mantener Auto-Deploy de Production ligado a `main`; la creación de servicios staging sigue pendiente y no se ejecuta en esta etapa.
+# Cierre de hardening local previo al release 1.0.3 (2026-12-10)
+
+Esta sección resume el hardening validado en las ramas `staging` antes de crear los commits. En esa etapa no se hicieron merges, pushes, builds EAS, envíos a tiendas ni cambios remotos.
+
+## Controles incorporados
+
+- El bootstrap del administrador requiere habilitación explícita. Si encuentra un administrador global existente, lo conserva sin cambiar contraseña, nombre, rol ni verificaciones y deja un marcador persistente. No promueve una cuenta existente ni recrea una cuenta después de revocación/eliminación. La inicialización usa una transacción y un marcador único para evitar carreras. `ADMIN_PASSWORD` no se retiró de Render; mantenerla sin cambios hasta el despliegue aprobado y retirar su valor almacenado sólo después de confirmar el inicio de sesión existente y que el bootstrap quedó deshabilitado.
+- Producción requiere sus marcadores de entorno, Atlas productivo exacto (`albieroseguridadportero.hloyyqq.mongodb.net` / `albiero`), V1 deshabilitado, JWT/OTP independientes, SMTP configurado, OTP bypass apagado y URLs/orígenes públicos HTTPS con los orígenes de app y visitante incluidos. Staging requiere el host/base Atlas de staging, orígenes HTTPS de staging, secretos propios y allowlist de correo. Los fallos se producen durante la carga de configuración, antes de conectar MongoDB o iniciar el seed.
+- Nodemailer Gmail usa puerto 587, `secure: false` y STARTTLS obligatorio (`requireTLS: true`), con validación TLS predeterminada. No existe bypass de verificación de certificado.
+- Móvil, web visitante y backoffice restringen sus builds de tienda/producción al origen productivo aprobado. Móvil conserva preview aislado, `sdk-54`, versión `1.0.3`, versionado remoto, `autoIncrement`, IDs y App Store Connect ID existentes.
+
+## Validaciones observadas en esta sesión
+
+- Backend: 40/40 pruebas unitarias/seguridad y 9/9 pruebas de integración contra exclusivamente `127.0.0.1:27019/porteroqr_it_test` en el contenedor autorizado `porteroqr-mongo-test`. La suite incluyó health 200/503, autorización de versiones, Socket.IO V2, aislamiento del protocolo anterior, QR, conversaciones y eliminación de cuentas. `node --check` y `git diff --check` pasaron. Los logs de prueba no imprimieron valores de entorno.
+- npm audit de producción: esta ejecución no pudo consultar `registry.npmjs.org` (`ENOTFOUND`); no se modificaron dependencias. La evidencia manual más reciente del usuario sigue siendo `npm audit --omit=dev: 0 vulnerabilidades` y tres altas de desarrollo `GHSA-37g9-w4hg-h9qr` en la cadena de Socket.IO Client; queda como deuda de desarrollo.
+- Web visitante: las cuatro pruebas de selección/rechazo de endpoints pasaron y `npm run build` completó TypeScript y Vite.
+- Backoffice: las tres pruebas de selección/rechazo de endpoints pasaron y `npm run build` completó TypeScript y Vite.
+- Móvil: TypeScript pasó; las dos pruebas específicas de endpoint de tienda pasaron. `expo install --check` informó dependencias al día usando el mapa SDK local, aunque avisó que no pudo validar el endpoint de versiones por falta de red. Expo Doctor no está disponible localmente y la descarga necesaria no pudo resolverse en esta sesión.
+- Móvil: la configuración calculada para `testflight` confirmó versión `1.0.3`, Bundle ID/package existente, `appVersionSource: remote`, auto-incremento, entorno EAS `production` y ASC App ID `6820197095`. Las exportaciones JavaScript locales iOS y Android pasaron (1.310 y 1.308 módulos, respectivamente); son exports locales, no builds nativos ni EAS.
+- La imagen EAS `sdk-54` figura actualmente como macOS Sequoia con Xcode 26.0 e incluye SDK iOS 26, cumpliendo el requisito vigente de Apple de Xcode 26+ y SDK iOS 26+ para uploads desde el 28 de abril de 2026. Reconfirmar la imagen justo antes del futuro build, porque Expo puede actualizar aliases.
+- `npm ci` aislado no quedó validado en esta sesión anterior: npm terminó con `Exit handler never called!` durante una ejecución sin conectividad fiable. No se tocaron `package.json` ni lockfiles.
+
+## Evidencia manual que sigue siendo del usuario
+
+- Atlas staging respondió en MongoDB `8.0.40-patch-1d3ae863dea`, replica set `atlas-8s7z09-shard-0`; sesiones y una transacción de sólo lectura fueron confirmadas por el usuario. Este dato no se volvió a consultar en esta sesión.
+- Los hashes remotos de `main` y `staging` de los cuatro repositorios fueron confirmados por el usuario en GitHub. No se consultaron aquí por limitaciones de conectividad.
+
+## Estado
+
+Estado posterior a esta revisión: el hardening quedó comprometido en las ramas `staging` de los cuatro repositorios. El push de móvil a `origin/staging` fue aceptado; los pushes de backend, visitante y backoffice siguen pendientes porque GitHub no resolvió su DNS en este entorno. No hubo merges a `main`, builds EAS, envíos a tiendas ni cambios en producción, Atlas, Render, Vercel, certificados o contadores. La autorización de compilación es independiente; antes de compilar, completar los pushes pendientes y reconfirmar sus hashes remotos.

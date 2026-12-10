@@ -17,7 +17,7 @@ function stagingEnvironment(overrides = {}) {
     NODEMAILER_PASSWORD: 'x'.repeat(40),
     STAGING_EMAIL_ALLOWLIST: 'qa-one@example.test,qa-two@example.test',
     STAGING_PUSH_ENABLED: 'false',
-    MONGO_URI: ['mongodb+srv:', '', 'staging.example.test', 'porteroqr_staging'].join('/'),
+    MONGO_URI: 'mongodb+srv://porteroqr-staging.0dfomoj.mongodb.net/porteroqr_staging',
     JWT_SECRET: 'j'.repeat(40),
     OTP_SECRET: 'o'.repeat(40),
     APP_PUBLIC_URL: 'https://videoporteroqr-back-staging.onrender.com',
@@ -48,9 +48,9 @@ test('staging configuration accepts independent staging hosts, secrets and HTTPS
 
 test('staging configuration rejects a production MongoDB target', () => {
   const env = stagingEnvironment({
-    MONGO_URI: ['mongodb+srv:', '', 'production.example.test', 'porteroqr_prod'].join('/'),
+    MONGO_URI: 'mongodb+srv://production.example.test/porteroqr_prod',
   });
-  assert.throws(() => validateStagingEnvironment(env, stagingConfig(env)), /staging host/);
+  assert.throws(() => validateStagingEnvironment(env, stagingConfig(env)), /authorized staging Atlas host/);
 });
 
 test('staging configuration requires V1 disabled and independent JWT/OTP secrets', () => {
@@ -84,6 +84,6 @@ test('seed refuses production hosts and only accepts a staging database/password
   assert.throws(() => assertStagingSeedTarget({ ...valid, PORTEROQR_ENVIRONMENT: 'production' }), /must be staging/);
   assert.throws(() => assertStagingSeedTarget({
     ...valid,
-    MONGO_URI: ['mongodb+srv:', '', 'production.example.test', 'porteroqr_prod'].join('/'),
+    MONGO_URI: 'mongodb+srv://production.example.test/porteroqr_prod',
   }), /staging MongoDB host/);
 });

@@ -1,4 +1,8 @@
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PRODUCTION_MONGODB_HOST = 'albieroseguridadportero.hloyyqq.mongodb.net';
+const PRODUCTION_DATABASE_NAME = 'albiero';
+const STAGING_MONGODB_HOST = 'porteroqr-staging.0dfomoj.mongodb.net';
+const STAGING_DATABASE_NAME = 'porteroqr_staging';
 
 function parseCsv(value) {
   return String(value || '')
@@ -24,6 +28,100 @@ function requireStagingHttpsUrl(value, name) {
   return parsed;
 }
 
+function requireProductionHttpsUrl(value, name) {
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`Production requires a valid ${name} URL.`);
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  const unsafeHost = hostname === 'localhost'
+    || hostname.endsWith('.localhost')
+    || hostname.endsWith('.local')
+    || hostname.endsWith('.test')
+    || isStagingHostname(hostname)
+    || /^127\./.test(hostname)
+    || hostname === '::1';
+  if (parsed.protocol !== 'https:' || unsafeHost || parsed.username || parsed.password) {
+    throw new Error(`Production requires ${name} to use an authorized public HTTPS origin.`);
+  }
+  return parsed;
+}
+
+function validateProductionEnvironment(env, config) {
+  if (env.NODE_ENV !== 'production' || env.PORTEROQR_ENVIRONMENT !== 'production') {
+    throw new Error('Production requires NODE_ENV=production and PORTEROQR_ENVIRONMENT=production.');
+  }
+  if (env.LEGACY_SOCKET_PROTOCOL_ENABLED !== 'false') {
+    throw new Error('Production must explicitly disable the legacy Socket.IO protocol.');
+  }
+  if (config.nodeMailerBypassEnabled) {
+    throw new Error('Email OTP bypass is forbidden in production.');
+  }
+  if (!config.nodeMailerUser || !config.nodeMailerPassword) {
+    throw new Error('Production requires SMTP credentials when email OTP bypass is disabled.');
+  }
+  if (String(config.jwtSecret || '').length < 32
+    || String(config.otpSecret || '').length < 32
+    || config.jwtSecret === config.otpSecret) {
+    throw new Error('Production requires independent JWT_SECRET and OTP_SECRET values of at least 32 characters.');
+  }
+
+  let mongoUrl;
+  try {
+    mongoUrl = new URL(config.mongoUri);
+  } catch {
+    throw new Error('Production requires a valid MongoDB URI.');
+  }
+  const databaseName = decodeURIComponent(mongoUrl.pathname.replace(/^\//, '').split('/')[0] || '');
+  if (mongoUrl.protocol !== 'mongodb+srv:'
+    || mongoUrl.hostname.toLowerCase() !== PRODUCTION_MONGODB_HOST
+    || databaseName !== PRODUCTION_DATABASE_NAME) {
+    throw new Error('Production MongoDB must use the authorized production Atlas host and database.');
+  }
+
+  const appUrl = requireProductionHttpsUrl(config.appPublicUrl, 'APP_PUBLIC_URL');
+  const visitorUrl = requireProductionHttpsUrl(config.anonWebAppUrl, 'ANON_WEB_APP_URL');
+  const origins = config.allowedOrigins || [];
+  if (origins.length === 0) throw new Error('Production requires explicit ALLOWED_ORIGINS.');
+  const normalizedOrigins = origins.map((origin) => requireProductionHttpsUrl(origin, 'ALLOWED_ORIGINS').origin);
+  if (!normalizedOrigins.includes(appUrl.origin) || !normalizedOrigins.includes(visitorUrl.origin)) {
+    throw new Error('Production ALLOWED_ORIGINS must include APP_PUBLIC_URL and ANON_WEB_APP_URL.');
+  }
+
+  if (String(env.STAGING_PUSH_ENABLED || 'false').toLowerCase() === 'true') {
+    throw new Error('Staging push delivery must remain disabled in production.');
+  }
+  if (String(env.ADMIN_BOOTSTRAP_ENABLED || '').toLowerCase() === 'true') {
+    if (!String(env.ADMIN_NAME || '').trim()
+      || String(env.ADMIN_NAME).trim().length > 120
+      || !emailPattern.test(String(env.ADMIN_EMAIL || '').trim())
+      || String(env.ADMIN_PASSWORD || '').length < 8
+      || String(env.ADMIN_PASSWORD || '').length > 128) {
+      throw new Error('Explicit admin bootstrap requires ADMIN_NAME, ADMIN_EMAIL and ADMIN_PASSWORD.');
+    }
+  }
+}
+
+function validateRuntimeEnvironment(env, config) {
+  const environment = env.PORTEROQR_ENVIRONMENT || '';
+  if (env.NODE_ENV === 'production' && !['production', 'staging'].includes(environment)) {
+    throw new Error('Production runtime must explicitly identify its environment.');
+  }
+  if (environment === 'production') {
+    validateProductionEnvironment(env, config);
+    return;
+  }
+  if (environment === 'staging') {
+    validateStagingEnvironment(env, config);
+    return;
+  }
+  if (env.NODE_ENV === 'production' && config.nodeMailerBypassEnabled) {
+    throw new Error('Email OTP bypass is forbidden in production.');
+  }
+}
+
 function validateStagingEnvironment(env, config) {
   if (env.PORTEROQR_ENVIRONMENT !== 'staging') return;
 
@@ -39,11 +137,10 @@ function validateStagingEnvironment(env, config) {
     throw new Error('Staging requires a valid MongoDB URI.');
   }
   const databaseName = decodeURIComponent(mongoUrl.pathname.replace(/^\//, '').split('/')[0] || '');
-  if (!['mongodb:', 'mongodb+srv:'].includes(mongoUrl.protocol)
-    || !isStagingHostname(mongoUrl.hostname)
-    || !/_staging$/i.test(databaseName)
-    || /prod/i.test(databaseName)) {
-    throw new Error('Staging MongoDB must use a staging host and a database name ending in _staging.');
+  if (mongoUrl.protocol !== 'mongodb+srv:'
+    || mongoUrl.hostname.toLowerCase() !== STAGING_MONGODB_HOST
+    || databaseName !== STAGING_DATABASE_NAME) {
+    throw new Error('Staging MongoDB must use the authorized staging Atlas host and database.');
   }
 
   if (String(config.jwtSecret || '').length < 32
@@ -98,5 +195,10 @@ module.exports = {
   filterStagingPushMessages,
   isStagingHostname,
   parseCsv,
+  requireProductionHttpsUrl,
+  STAGING_DATABASE_NAME,
+  STAGING_MONGODB_HOST,
+  validateProductionEnvironment,
+  validateRuntimeEnvironment,
   validateStagingEnvironment,
 };

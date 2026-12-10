@@ -1,23 +1,10 @@
 const nodemailer = require('nodemailer');
 const { NODEMAILER_USER, NODEMAILER_PASSWORD } = require('./env');
+const { createNodemailerOptions } = require('./nodemailerOptions');
 
 console.log('Configurando Nodemailer para SMTP Gmail...');
 
-const transporter = nodemailer.createTransport({
-  host: 'smtp.gmail.com',
-  port: 587,
-  secure: false,
-  auth: {
-    user: NODEMAILER_USER,
-    pass: NODEMAILER_PASSWORD,
-  },
-  connectionTimeout: 30000,
-  greetingTimeout: 15000,
-  socketTimeout: 30000,
-  tls: {
-    rejectUnauthorized: false,
-  },
-});
+const transporter = nodemailer.createTransport(createNodemailerOptions(NODEMAILER_USER, NODEMAILER_PASSWORD));
 
 // Verificacion SMTP opcional:
 // transporter.verify((error) => {

@@ -48,11 +48,12 @@ const ALLOWED_ORIGINS = [...new Set([...configuredAllowedOrigins, ...localDevelo
 const ADMIN_NAME = process.env.ADMIN_NAME || '';
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL || '';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
+const ADMIN_BOOTSTRAP_ENABLED = String(process.env.ADMIN_BOOTSTRAP_ENABLED || '').toLowerCase() === 'true';
 const PORTEROQR_ENVIRONMENT = process.env.PORTEROQR_ENVIRONMENT || '';
 const STAGING_PUSH_ENABLED = String(process.env.STAGING_PUSH_ENABLED || 'false').toLowerCase() === 'true';
 const STAGING_PUSH_TOKEN_ALLOWLIST = process.env.STAGING_PUSH_TOKEN_ALLOWLIST || '';
 
-require('./stagingSafety').validateStagingEnvironment(process.env, {
+require('./stagingSafety').validateRuntimeEnvironment(process.env, {
   mongoUri: MONGO_URI,
   jwtSecret: JWT_SECRET,
   otpSecret: process.env.OTP_SECRET || '',
@@ -74,6 +75,7 @@ module.exports = {
   NODEMAILER_USER,
   NODEMAILER_PASSWORD,
   NODEMAILER_BYPASS_ENABLED,
+  ADMIN_BOOTSTRAP_ENABLED,
   OTP_SECRET,
   EXPO_PUSH_API,
   CHAT_SESSION_TIMEOUT_MS,

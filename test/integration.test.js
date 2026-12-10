@@ -26,10 +26,16 @@ catch { blockedReason ||= 'Install the backend test dependency socket.io-client 
 
 test('real Express, Socket.IO and disposable MongoDB integration', { skip: blockedReason || false, timeout: 120000 }, async (t) => {
   process.env.NODE_ENV = 'test';
+  process.env.PORTEROQR_ENVIRONMENT = 'test';
   process.env.MONGO_URI = testUri;
   process.env.JWT_SECRET = 'porteroqr-integration-only-secret';
   process.env.OTP_SECRET = 'porteroqr-integration-only-otp-secret';
   process.env.NODEMAILER_BYPASS_ENABLED = 'false';
+  process.env.NODEMAILER_USER = 'integration@example.test';
+  process.env.NODEMAILER_PASSWORD = 'integration-only-no-send';
+  process.env.ADMIN_BOOTSTRAP_ENABLED = 'false';
+  process.env.APP_PUBLIC_URL = 'https://app.example.test';
+  process.env.ANON_WEB_APP_URL = 'https://visitor.example.test';
   process.env.ALLOWED_ORIGINS = 'http://127.0.0.1';
 
   const mongoose = require('mongoose');
